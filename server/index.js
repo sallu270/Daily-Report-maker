@@ -66,8 +66,8 @@ async function generate(date){
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const COLORS=['#1e3a5f','#0f766e','#6d28d9','#b45309','#2563eb','#be123c'];
 function boldBullet(line){
-  const s=String(line), idx=s.indexOf(':');
-  if(idx>0&&idx<95) return `<strong>${esc(s.slice(0,idx+1))}</strong>${esc(s.slice(idx+1))}`;
+  const s=String(line).replace(/\*\*/g,''), idx=s.indexOf(':');
+  if(idx>0&&idx<110) return `<strong>${esc(s.slice(0,idx+1))}</strong>${esc(s.slice(idx+1))}`;
   return esc(s);
 }
 function chartDataFromReport(r){
@@ -131,13 +131,126 @@ function html(date){
     `</div></body></html>`;
 }
 async function pdf(date){
-  const {default:p}=await import('puppeteer');
-  const b=await p.launch({timeout:120000,args:['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu']});
-  try{
-    const page=await b.newPage();
-    await page.setContent(html(date),{waitUntil:'domcontentloaded',timeout:120000});
-    return Buffer.from(await page.pdf({format:'A4',printBackground:true,timeout:120000,margin:{top:'14mm',bottom:'16mm',left:'12mm',right:'12mm'},displayHeaderFooter:true,headerTemplate:'<span></span>',footerTemplate:'<div style="font-size:8px;font-family:\'Times New Roman\',serif;color:#555;width:100%;text-align:center">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>'}));
-  }finally{await b.close()}
+  const row=get(date); if(!row?.report) throw new Error('No report yet');
+  const r=JSON.parse(row.report);
+  const {secEntries,projects,types}=chartDataFromReport(r);
+  const total=secEntries.reduce((n,[,v])=>n+v.length,0);
+  const {default:PDFDocument}=await import('pdfkit');
+  return new Promise((resolve,reject)=>{
+    const doc=new PDFDocument({size:'A4',margin:48,bufferPages:true,info:{Title:`Daily Report ${date}`}});
+    const chunks=[];
+    doc.on('data',c=>chunks.push(c));
+    doc.on('end',()=>resolve(Buffer.concat(chunks)));
+    doc.on('error',reject);
+    const L=doc.page.margins.left, W=doc.page.width-L-doc.page.margins.right;
+    const ensure=h=>{ if(doc.y+h>doc.page.height-doc.page.margins.bottom-20) doc.addPage(); };
+
+    // Greeting
+    doc.font('Times-Roman').fontSize(11).fillColor('#111111');
+    doc.text('Dear Sir,',L,doc.y,{width:W});
+    doc.moveDown(0.4);
+    doc.text(`I hope you are doing well. Here is today's work update (${date}).`,{width:W});
+    doc.moveDown(0.7);
+
+    // Sections
+    for(const [sec,items] of secEntries){
+      ensure(42);
+      doc.font('Times-Bold').fontSize(13).fillColor('#111111').text(sec,L,doc.y,{width:W});
+      doc.moveTo(L,doc.y+2).lineTo(L+W,doc.y+2).lineWidth(0.75).strokeColor('#cbd5e1').stroke();
+      doc.moveDown(0.4);
+      for(const raw of items){
+        const clean=String(raw).replace(/\*\*/g,'').trim();
+        const idx=clean.indexOf(':');
+        ensure(24);
+        doc.font('Times-Roman').fontSize(10.5).fillColor('#111111');
+        if(idx>0&&idx<110){
+          doc.font('Times-Bold').text(`•  ${clean.slice(0,idx+1)}`,L+8,doc.y,{width:W-8,continued:true});
+          doc.font('Times-Roman').text(clean.slice(idx+1),{lineGap:2});
+        }else{
+          doc.text(`•  ${clean}`,L+8,doc.y,{width:W-8,lineGap:2});
+        }
+        doc.moveDown(0.25);
+      }
+      doc.moveDown(0.5);
+    }
+
+    // Overall Today's Summary (bottom)
+    const sumText=String(r.summary||'').replace(/\*\*/g,'').trim();
+    const sumH=doc.heightOfString(sumText,{width:W-24})+32;
+    ensure(sumH+10);
+    const sy=doc.y;
+    doc.save().rect(L,sy,W,sumH).fill('#f8fafc').restore();
+    doc.save().rect(L,sy,3,sumH).fill('#1e3a5f').restore();
+    doc.font('Times-Bold').fontSize(13).fillColor('#111111').text("Overall Today's Summary",L+12,sy+10,{width:W-24});
+    doc.font('Times-Roman').fontSize(10.5).fillColor('#111111').text(sumText,L+12,doc.y+3,{width:W-24,lineGap:2});
+    doc.y=sy+sumH+14;
+
+    // Project Impact Overview table
+    if(projects.length){
+      ensure(48+projects.length*22);
+      doc.font('Times-Bold').fontSize(13).fillColor('#111111').text(`Project Impact Overview (${total} Total Task${total===1?'':'s'})`,L,doc.y,{width:W});
+      doc.moveDown(0.3);
+      const col1=Math.round(W*0.34), col2=60, col3=W-col1-col2;
+      const drawRow=(y,h,vals,header)=>{
+        if(header) doc.save().rect(L,y,W,h).fill('#f1f5f9').restore();
+        doc.rect(L,y,col1,h).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
+        doc.rect(L+col1,y,col2,h).stroke();
+        doc.rect(L+col1+col2,y,col3,h).stroke();
+        doc.font(header?'Times-Bold':'Times-Bold').fontSize(10).fillColor('#111111').text(vals[0],L+6,y+6,{width:col1-12});
+        doc.font(header?'Times-Bold':'Times-Roman').text(vals[1],L+col1+4,y+6,{width:col2-8,align:'center'});
+        doc.font(header?'Times-Bold':'Times-Roman').text(vals[2],L+col1+col2+6,y+6,{width:col3-12});
+      };
+      drawRow(doc.y,22,['Project','Tasks','Key Impact'],true);
+      doc.y+=22;
+      for(const p of projects){
+        const rh=Math.max(20,doc.heightOfString(String(p.impact||'General update'),{width:col3-12})+10);
+        ensure(rh);
+        drawRow(doc.y,rh,[p.name,String(p.tasks),p.impact||'General update'],false);
+        doc.y+=rh;
+      }
+      doc.moveDown(0.8);
+    }
+
+    // Vector Bar Charts
+    const drawChart=(title,items)=>{
+      if(!items.length) return;
+      const max=Math.max(1,...items.map(i=>i.value));
+      const ch=36+items.length*22;
+      ensure(ch+14);
+      const top=doc.y;
+      doc.rect(L,top,W,ch).strokeColor('#cbd5e1').lineWidth(0.6).stroke();
+      doc.font('Times-Bold').fontSize(12).fillColor('#111111').text(title,L+12,top+8,{width:W-24});
+      const labelW=150, barX=L+labelW+18, barW=W-labelW-60;
+      let y=top+30;
+      items.forEach((it,idx)=>{
+        const c=COLORS[idx%COLORS.length];
+        const pw=Math.max(6,Math.round((it.value/max)*barW));
+        doc.font('Times-Bold').fontSize(9.5).fillColor('#111111').text(it.label,L+8,y+2,{width:labelW,align:'right',lineBreak:false,ellipsis:true});
+        doc.save().rect(barX,y+1,barW,13).fill('#eef2f6').restore();
+        doc.save().rect(barX,y+1,pw,13).fill(c).restore();
+        doc.font('Times-Bold').fontSize(9.5).fillColor('#111111').text(String(it.value),barX+barW+8,y+2,{width:28,lineBreak:false});
+        y+=22;
+      });
+      doc.y=top+ch+12;
+    };
+    drawChart('Tasks Completed by Project',projects.map(p=>({label:p.name,value:Number(p.tasks)})));
+    drawChart('Work Breakdown by Category',types.map(t=>({label:t.name,value:Number(t.count)})));
+
+    // Closing
+    ensure(40);
+    doc.moveDown(0.5);
+    doc.font('Times-Roman').fontSize(11).fillColor('#111111').text('Best Regards,',L,doc.y);
+    if(env.SENDER_NAME) doc.font('Times-Bold').fontSize(11).text(env.SENDER_NAME,L,doc.y+2);
+
+    // Page footers
+    const range=doc.bufferedPageRange();
+    for(let i=0;i<range.count;i++){
+      doc.switchToPage(range.start+i);
+      doc.font('Times-Roman').fontSize(8).fillColor('#64748b')
+        .text(`Page ${i+1} of ${range.count}`,L,doc.page.height-28,{width:W,align:'center',lineBreak:false});
+    }
+    doc.end();
+  });
 }
 const app=express(); app.use(express.json({limit:'100kb'}));
 app.use('/api',(q,s,n)=>q.get('x-password')===env.APP_PASSWORD?n():s.status(401).json({error:'Wrong password'}));
