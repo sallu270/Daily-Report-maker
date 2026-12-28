@@ -31,6 +31,7 @@ function App(){
   const [input,setInput]=useState(''),[rep,setRep]=useState(null),[msg,setMsg]=useState('');
   const [msgKind,setMsgKind]=useState(''),[busy,setBusy]=useState(false),[dirty,setDirty]=useState(false);
   const [dark,setDark]=useState(false),[mailTo,setMailTo]=useState(''),[mailCc,setMailCc]=useState(''),[senderName,setSenderName]=useState('');
+  const [tab,setTab]=useState('preview'),[previewHtml,setPreviewHtml]=useState(''),[previewLoading,setPreviewLoading]=useState(false);
 
   const apiRoot=async(path,method='GET',body)=>{
     const r=await fetch('/api'+path,{method,headers:{'x-password':pw,'content-type':'application/json'},body:body&&JSON.stringify(body)});
@@ -52,6 +53,18 @@ function App(){
   const row=days?.find(d=>d.date===date), locked=row?.status==='sent';
   useEffect(()=>{setInput(row?.input||'');setDirty(false)},[date,!days]);
   useEffect(()=>{setRep(row?.report?JSON.parse(row.report):null)},[date,row?.report]);
+  useEffect(()=>{
+    if(!days||!row?.report||tab!=='preview') return;
+    let alive=true;
+    setPreviewLoading(true);
+    const t=setTimeout(()=>{
+      api(`/${date}/html?sender=${encodeURIComponent(senderName.trim())}`)
+        .then(r=>r.text())
+        .then(h=>{if(alive){setPreviewHtml(h);setPreviewLoading(false)}})
+        .catch(()=>{if(alive) setPreviewLoading(false)});
+    },350);
+    return()=>{alive=false;clearTimeout(t)};
+  },[date,row?.report,senderName,tab,!days]);
   useEffect(()=>{
     if(!dirty||busy)return;
     const t=setTimeout(()=>api('/'+date,'PUT',{input}).then(load).then(()=>setDirty(false)).catch(e=>{setMsg(e.message);setMsgKind('err')}),800);
@@ -126,51 +139,69 @@ function App(){
             <section className="card">
               <div className="card-head">
                 <h2>Generated Report</h2>
-                {edited&&<span className="badge awaiting">Unsaved edits</span>}
+                <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                  {edited&&<span className="badge awaiting">Unsaved edits</span>}
+                  <div className="tabs">
+                    <button type="button" className={`tab ${tab==='preview'?'active':''}`} onClick={()=>setTab('preview')}>Email Preview</button>
+                    <button type="button" className={`tab ${tab==='edit'?'active':''}`} onClick={()=>setTab('edit')}>Edit Report</button>
+                  </div>
+                </div>
               </div>
 
-              <label className="muted" style={{fontWeight:600}}>Executive Summary</label>
-              <textarea rows="3" value={rep.summary} disabled={locked||busy}
-                onChange={e=>setRep({...rep,summary:e.target.value})}/>
-
-              {chartData.length>0&&(
-                <>
-                  <div className="kpis">
-                    {chartData.map(x=>(
-                      <div key={x.name} className={`kpi ${secClass(x.name)}`}>
-                        <div className="val">{x.items}</div>
-                        <div className="lbl">{x.name}</div>
-                      </div>
-                    ))}
+              {tab==='preview'?(
+                <div className="email-preview-wrap">
+                  <div className="email-preview-bar">
+                    <span>Subject: <b>Daily Work Update: {date}</b></span>
+                    <span>{previewLoading?'Loading preview…':'Exact email layout'}</span>
                   </div>
-                  <div className="chart-box">
-                    <ResponsiveContainer width="100%" height={Math.max(180,chartData.length*48)}>
-                      <BarChart layout="vertical" data={chartData} margin={{left:8,right:20,top:4,bottom:12}}>
-                        <XAxis type="number" allowDecimals={false} stroke="var(--muted)"/>
-                        <YAxis type="category" dataKey="name" width={135} stroke="var(--muted)" tick={{fontSize:12}}/>
-                        <Tooltip contentStyle={{background:'var(--surface)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text)'}}/>
-                        <Bar dataKey="items" radius={[0,6,6,0]}>
-                          {chartData.map(x=><Cell key={x.name} fill={secColor(x.name)}/>)}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
+                  <iframe className="email-preview-frame" title="Email Preview" sandbox="" srcDoc={previewHtml}/>
+                </div>
+              ):(
+                <>
+                  <label className="muted" style={{fontWeight:600}}>Executive Summary</label>
+                  <textarea rows="3" value={rep.summary} disabled={locked||busy}
+                    onChange={e=>setRep({...rep,summary:e.target.value})}/>
+
+                  {chartData.length>0&&(
+                    <>
+                      <div className="kpis">
+                        {chartData.map(x=>(
+                          <div key={x.name} className={`kpi ${secClass(x.name)}`}>
+                            <div className="val">{x.items}</div>
+                            <div className="lbl">{x.name}</div>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="chart-box">
+                        <ResponsiveContainer width="100%" height={Math.max(180,chartData.length*48)}>
+                          <BarChart layout="vertical" data={chartData} margin={{left:8,right:20,top:4,bottom:12}}>
+                            <XAxis type="number" allowDecimals={false} stroke="var(--muted)"/>
+                            <YAxis type="category" dataKey="name" width={135} stroke="var(--muted)" tick={{fontSize:12}}/>
+                            <Tooltip contentStyle={{background:'var(--surface)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text)'}}/>
+                            <Bar dataKey="items" radius={[0,6,6,0]}>
+                              {chartData.map(x=><Cell key={x.name} fill={secColor(x.name)}/>)}
+                            </Bar>
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="section-list">
+                    {Object.entries(rep.sections).map(([k,v])=>(
+                      <details key={k} className="sec" open>
+                        <summary>
+                          <span>{k}</span>
+                          <span className="muted">{v.length} item{v.length===1?'':'s'}</span>
+                        </summary>
+                        <textarea rows={Math.max(3,v.length+1)} disabled={locked||busy}
+                          value={v.join('\n')}
+                          onChange={e=>setRep({...rep,sections:{...rep.sections,[k]:e.target.value.split('\n')}})}/>
+                      </details>
+                    ))}
                   </div>
                 </>
               )}
-
-              <div className="section-list">
-                {Object.entries(rep.sections).map(([k,v])=>(
-                  <details key={k} className="sec" open>
-                    <summary>
-                      <span>{k}</span>
-                      <span className="muted">{v.length} item{v.length===1?'':'s'}</span>
-                    </summary>
-                    <textarea rows={Math.max(3,v.length+1)} disabled={locked||busy}
-                      value={v.join('\n')}
-                      onChange={e=>setRep({...rep,sections:{...rep.sections,[k]:e.target.value.split('\n')}})}/>
-                  </details>
-                ))}
-              </div>
 
               <div className="btn-row" style={{marginTop:14}}>
                 <div style={{flex:'1 1 220px'}}>
