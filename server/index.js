@@ -64,7 +64,43 @@ async function generate(date){
   }finally{busy.delete(date)}
 }
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const COLORS=['#1e3a5f','#0f766e','#6d28d9','#b45309','#2563eb','#be123c'];
+const COLORS=['#4573a7','#f28e2b','#0f766e','#6d28d9','#2563eb','#be123c'];
+async function fetchPiePng(title,labels,values){
+  if(!labels.length) return null;
+  const cfg={
+    type:'pie',
+    data:{labels,datasets:[{data:values,backgroundColor:labels.map((_,i)=>COLORS[i%COLORS.length]),borderColor:'#ffffff',borderWidth:2}]},
+    options:{
+      plugins:{
+        legend:{position:'top',labels:{color:'#111111',font:{family:'Times New Roman, serif',size:13},padding:14,boxWidth:22}},
+        title:{display:!!title,text:title,color:'#111111',font:{family:'Times New Roman, serif',size:15,weight:'bold'},padding:{bottom:6}},
+        datalabels:{color:'#ffffff',font:{family:'Arial, sans-serif',weight:'bold',size:13},formatter:(v,ctx)=>{const sum=ctx.dataset.data.reduce((a,b)=>a+b,0)||1;return `${v} (${Math.round(v*100/sum)}%)`;}}
+      }
+    }
+  };
+  try{
+    const url=`https://quickchart.io/chart?w=560&h=340&bkg=white&f=png&c=${encodeURIComponent(JSON.stringify(cfg))}`;
+    const r=await fetch(url,{signal:AbortSignal.timeout(10000)});
+    if(!r.ok) return null;
+    return Buffer.from(await r.arrayBuffer());
+  }catch(e){
+    console.error('Pie chart skipped:',e.message);
+    return null;
+  }
+}
+async function buildPieCharts(r){
+  const {projects,types}=chartDataFromReport(r);
+  const jobs=[];
+  if(projects.length){
+    jobs.push(fetchPiePng('Tasks by Project',projects.map(p=>`${p.name} (${p.tasks})`),projects.map(p=>Number(p.tasks)))
+      .then(buf=>buf?{cid:'pie-projects',filename:'pie-projects.png',title:'Tasks by Project',content:buf}:null));
+  }
+  if(types.length){
+    jobs.push(fetchPiePng('Work Breakdown by Category',types.map(t=>`${t.name} (${t.count})`),types.map(t=>Number(t.count)))
+      .then(buf=>buf?{cid:'pie-types',filename:'pie-types.png',title:'Work Breakdown by Category',content:buf}:null));
+  }
+  return (await Promise.all(jobs)).filter(Boolean);
+}
 function boldBullet(line){
   const s=String(line).replace(/\*\*/g,''), idx=s.indexOf(':');
   if(idx>0&&idx<110) return `<strong>${esc(s.slice(0,idx+1))}</strong>${esc(s.slice(idx+1))}`;
@@ -90,7 +126,7 @@ function inlineBarChart(title,items){
     `<div style="font-size:13px;font-weight:bold;color:#111;margin-bottom:8px;border-bottom:1px solid #cbd5e1;padding-bottom:4px">${esc(title)}</div>`+
     `<table style="width:100%;border-collapse:collapse">${rows}</table></div>`;
 }
-function html(date){
+function html(date,pieImgs=[]){
   const row=get(date); if(!row?.report) throw new Error('No report yet');
   const r=JSON.parse(row.report);
   const {secEntries,projects,types}=chartDataFromReport(r);
@@ -105,9 +141,10 @@ function html(date){
     `<tr><td style="border:1px solid #cbd5e1;padding:6px 10px;font-size:12px;font-weight:bold">${esc(p.name)}</td>`+
     `<td style="border:1px solid #cbd5e1;padding:6px 10px;font-size:12px;text-align:center">${esc(p.tasks)}</td>`+
     `<td style="border:1px solid #cbd5e1;padding:6px 10px;font-size:12px">${esc(p.impact||'General update')}</td></tr>`).join('');
-  const chartsHtml=
-    inlineBarChart('Tasks Completed by Project',projects.map(p=>({label:p.name,value:Number(p.tasks)})))+
-    inlineBarChart('Work Breakdown by Category',types.map(t=>({label:t.name,value:Number(t.count)})));
+  const chartsHtml=pieImgs.length
+    ?pieImgs.map(c=>`<div style="margin:14px 0;text-align:center;page-break-inside:avoid"><img src="${c.src}" alt="${esc(c.title)}" style="max-width:100%;width:520px;height:auto;border:1px solid #e2e8f0;border-radius:6px"/></div>`).join('')
+    :(inlineBarChart('Tasks Completed by Project',projects.map(p=>({label:p.name,value:Number(p.tasks)})))+
+      inlineBarChart('Work Breakdown by Category',types.map(t=>({label:t.name,value:Number(t.count)}))));
   return `<!doctype html><html><head><meta charset="utf-8"><title>Daily Report ${esc(date)}</title></head>`+
     `<body style="margin:0;padding:24px;background:#ffffff;color:#111111;font-family:'Times New Roman',Times,Georgia,serif;font-size:13px;line-height:1.55">`+
     `<div style="max-width:720px;margin:0 auto">`+
@@ -130,9 +167,10 @@ function html(date){
     (env.SENDER_NAME?`<p style="margin:2px 0 0;font-size:13px;font-weight:bold">${esc(env.SENDER_NAME)}</p>`:'')+
     `</div></body></html>`;
 }
-async function pdf(date){
+async function pdf(date,pieCharts=null){
   const row=get(date); if(!row?.report) throw new Error('No report yet');
   const r=JSON.parse(row.report);
+  const pies=pieCharts??await buildPieCharts(r);
   const {secEntries,projects,types}=chartDataFromReport(r);
   const total=secEntries.reduce((n,[,v])=>n+v.length,0);
   const {default:PDFDocument}=await import('pdfkit');
@@ -211,30 +249,41 @@ async function pdf(date){
       doc.moveDown(0.8);
     }
 
-    // Vector Bar Charts
-    const drawChart=(title,items)=>{
-      if(!items.length) return;
-      const max=Math.max(1,...items.map(i=>i.value));
-      const ch=36+items.length*22;
-      ensure(ch+14);
-      const top=doc.y;
-      doc.rect(L,top,W,ch).strokeColor('#cbd5e1').lineWidth(0.6).stroke();
-      doc.font('Times-Bold').fontSize(12).fillColor('#111111').text(title,L+12,top+8,{width:W-24});
-      const labelW=150, barX=L+labelW+18, barW=W-labelW-60;
-      let y=top+30;
-      items.forEach((it,idx)=>{
-        const c=COLORS[idx%COLORS.length];
-        const pw=Math.max(6,Math.round((it.value/max)*barW));
-        doc.font('Times-Bold').fontSize(9.5).fillColor('#111111').text(it.label,L+8,y+2,{width:labelW,align:'right',lineBreak:false,ellipsis:true});
-        doc.save().rect(barX,y+1,barW,13).fill('#eef2f6').restore();
-        doc.save().rect(barX,y+1,pw,13).fill(c).restore();
-        doc.font('Times-Bold').fontSize(9.5).fillColor('#111111').text(String(it.value),barX+barW+8,y+2,{width:28,lineBreak:false});
-        y+=22;
-      });
-      doc.y=top+ch+12;
-    };
-    drawChart('Tasks Completed by Project',projects.map(p=>({label:p.name,value:Number(p.tasks)})));
-    drawChart('Work Breakdown by Category',types.map(t=>({label:t.name,value:Number(t.count)})));
+    // Pie Charts (QuickChart PNG) with vector bar fallback
+    if(pies.length){
+      for(const pie of pies){
+        ensure(265);
+        const imgW=Math.min(W,420), imgH=Math.round(imgW*(340/560));
+        const x=L+Math.round((W-imgW)/2), y=doc.y;
+        doc.rect(x-4,y-4,imgW+8,imgH+8).strokeColor('#e2e8f0').lineWidth(0.6).stroke();
+        doc.image(pie.content,x,y,{width:imgW,height:imgH});
+        doc.y=y+imgH+18;
+      }
+    }else{
+      const drawChart=(title,items)=>{
+        if(!items.length) return;
+        const max=Math.max(1,...items.map(i=>i.value));
+        const ch=36+items.length*22;
+        ensure(ch+14);
+        const top=doc.y;
+        doc.rect(L,top,W,ch).strokeColor('#cbd5e1').lineWidth(0.6).stroke();
+        doc.font('Times-Bold').fontSize(12).fillColor('#111111').text(title,L+12,top+8,{width:W-24});
+        const labelW=150, barX=L+labelW+18, barW=W-labelW-60;
+        let y=top+30;
+        items.forEach((it,idx)=>{
+          const c=COLORS[idx%COLORS.length];
+          const pw=Math.max(6,Math.round((it.value/max)*barW));
+          doc.font('Times-Bold').fontSize(9.5).fillColor('#111111').text(it.label,L+8,y+2,{width:labelW,align:'right',lineBreak:false,ellipsis:true});
+          doc.save().rect(barX,y+1,barW,13).fill('#eef2f6').restore();
+          doc.save().rect(barX,y+1,pw,13).fill(c).restore();
+          doc.font('Times-Bold').fontSize(9.5).fillColor('#111111').text(String(it.value),barX+barW+8,y+2,{width:28,lineBreak:false});
+          y+=22;
+        });
+        doc.y=top+ch+12;
+      };
+      drawChart('Tasks Completed by Project',projects.map(p=>({label:p.name,value:Number(p.tasks)})));
+      drawChart('Work Breakdown by Category',types.map(t=>({label:t.name,value:Number(t.count)})));
+    }
 
     // Closing
     ensure(40);
@@ -279,16 +328,24 @@ app.post('/api/days/:date/send',h(async q=>{const d=q.params.date;
     if(!to) throw new Error('Enter a recipient email (To)');
     const bad=[...to.split(','),...(cc?cc.split(','):[])].map(x=>x.trim()).filter(Boolean).find(x=>!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
     if(bad) throw new Error(`Invalid email address: ${bad}`);
-    const attachments=[]; let pdfNote='';
-    try{ attachments.push({filename:`report-${d}.pdf`,content:await pdf(d)}); }
-    catch(e){ pdfNote=' (sent without PDF: browser unavailable)'; console.error('PDF skipped:',e.message); }
+    const row=get(d); if(!row?.report) throw new Error('No report yet');
+    const pies=await buildPieCharts(JSON.parse(row.report));
+    const attachments=pies.map(c=>({filename:c.filename,content:c.content,cid:c.cid}));
+    let pdfNote='';
+    try{ attachments.push({filename:`report-${d}.pdf`,content:await pdf(d,pies)}); }
+    catch(e){ pdfNote=' (sent without PDF: generation error)'; console.error('PDF skipped:',e.message); }
+    const emailHtml=html(d,pies.map(c=>({title:c.title,src:`cid:${c.cid}`})));
     const t=nodemailer.createTransport({host:env.SMTP_HOST,port:+env.SMTP_PORT,secure:+env.SMTP_PORT===465,requireTLS:true,auth:{user:env.SMTP_USER,pass:env.SMTP_PASS}});
-    const info=await t.sendMail({from:env.SMTP_USER,to,cc:cc||undefined,subject:`Daily Work Update: ${d}`,html:html(d),attachments});
+    const info=await t.sendMail({from:env.SMTP_USER,to,cc:cc||undefined,subject:`Daily Work Update: ${d}`,html:emailHtml,attachments});
     set(d,'status','sent'); set(d,'log',`${new Date().toISOString()} sent to ${to}${cc?` (cc: ${cc})`:''} — ${info.response}${pdfNote}`);
   }catch(e){set(d,'status','approved'); set(d,'log',`${new Date().toISOString()} failed: ${e.message}`); throw e}
 }));
 app.get('/api/days/:date/pdf',h(async(q,s)=>{s.type('pdf').send(await pdf(q.params.date))}));
-app.get('/api/days/:date/html',h((q,s)=>{s.type('html').send(html(q.params.date))}));
+app.get('/api/days/:date/html',h(async(q,s)=>{
+  const row=get(q.params.date); if(!row?.report) throw new Error('No report yet');
+  const pies=await buildPieCharts(JSON.parse(row.report));
+  s.type('html').send(html(q.params.date,pies.map(c=>({title:c.title,src:`data:image/png;base64,${c.content.toString('base64')}`}))));
+}));
 app.use(express.static('client/dist'));
 async function schedule(){
   const now=new Date().toLocaleString('sv-SE',{timeZone:'Asia/Kolkata'}), today=now.slice(0,10), due=now.slice(11,16)>=(env.REPORT_TIME||'20:00');
