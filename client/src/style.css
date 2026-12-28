@@ -1,0 +1,6 @@
+body{margin:0;background:#eef2f4;color:#152631;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+body.dark{background:#14222b;color:#e4edf0}
+main{max-width:760px;margin:auto;padding:20px}header{display:flex;justify-content:space-between;align-items:center}
+textarea,input,button{font:inherit;color:inherit;background:transparent;border:1px solid #7b939f;border-radius:6px;padding:8px 12px;box-sizing:border-box}
+textarea{display:block;width:100%;margin:10px 0}button{margin:0 6px 6px 0;cursor:pointer}button:disabled{opacity:.4;cursor:default}
+summary{cursor:pointer;font-weight:600}
