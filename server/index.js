@@ -126,7 +126,7 @@ function inlineBarChart(title,items){
     `<div style="font-size:13px;font-weight:bold;color:#111;margin-bottom:8px;border-bottom:1px solid #cbd5e1;padding-bottom:4px">${esc(title)}</div>`+
     `<table style="width:100%;border-collapse:collapse">${rows}</table></div>`;
 }
-function html(date,pieImgs=[]){
+function html(date,pieImgs=[],senderName=''){
   const row=get(date); if(!row?.report) throw new Error('No report yet');
   const r=JSON.parse(row.report);
   const {secEntries,projects,types}=chartDataFromReport(r);
@@ -163,11 +163,12 @@ function html(date,pieImgs=[]){
       `<th style="border:1px solid #cbd5e1;padding:6px 10px;font-size:12px;text-align:left">Key Impact</th>`+
       `</tr></thead><tbody>${impactRows}</tbody></table></div>`:'')+
     chartsHtml+
-    `<p style="margin:20px 0 0;font-size:13px">Best Regards,</p>`+
-    (env.SENDER_NAME?`<p style="margin:2px 0 0;font-size:13px;font-weight:bold">${esc(env.SENDER_NAME)}</p>`:'')+
+    (String(senderName||'').trim()
+      ?`<p style="margin:20px 0 0;font-size:13px">Best Regards,</p><p style="margin:2px 0 0;font-size:13px;font-weight:bold">${esc(String(senderName).trim())}</p>`
+      :`<p style="margin:20px 0 0;font-size:13px">Thank you.</p>`)+
     `</div></body></html>`;
 }
-async function pdf(date,pieCharts=null){
+async function pdf(date,pieCharts=null,senderName=''){
   const row=get(date); if(!row?.report) throw new Error('No report yet');
   const r=JSON.parse(row.report);
   const pies=pieCharts??await buildPieCharts(r);
@@ -288,8 +289,13 @@ async function pdf(date,pieCharts=null){
     // Closing
     ensure(40);
     doc.moveDown(0.5);
-    doc.font('Times-Roman').fontSize(11).fillColor('#111111').text('Best Regards,',L,doc.y);
-    if(env.SENDER_NAME) doc.font('Times-Bold').fontSize(11).text(env.SENDER_NAME,L,doc.y+2);
+    const sig=String(senderName||'').trim();
+    if(sig){
+      doc.font('Times-Roman').fontSize(11).fillColor('#111111').text('Best Regards,',L,doc.y);
+      doc.font('Times-Bold').fontSize(11).text(sig,L,doc.y+2);
+    }else{
+      doc.font('Times-Roman').fontSize(11).fillColor('#111111').text('Thank you.',L,doc.y);
+    }
 
     // Page footers
     const range=doc.bufferedPageRange();
@@ -305,7 +311,7 @@ const app=express(); app.use(express.json({limit:'100kb'}));
 app.use('/api',(q,s,n)=>q.get('x-password')===env.APP_PASSWORD?n():s.status(401).json({error:'Wrong password'}));
 app.param('date',(q,s,n,d)=>/^\d{4}-\d\d-\d\d$/.test(d)?n():s.status(400).json({error:'Bad date'}));
 const h=f=>async(q,s)=>{try{const out=await f(q,s); if(!s.headersSent) s.json(out??{ok:true})}catch(e){console.error(e.message); s.status(400).json({error:e.message})}};
-app.get('/api/config',h(()=>({mailTo:env.MAIL_TO||'',mailCc:env.MAIL_CC||''})));
+app.get('/api/config',h(()=>({mailTo:env.MAIL_TO||'',mailCc:env.MAIL_CC||'',senderName:env.SENDER_NAME||''})));
 app.get('/api/days',h(()=>db.prepare('SELECT * FROM days ORDER BY date DESC').all()));
 app.put('/api/days/:date',h(q=>{const d=q.params.date;
   if(['sent','sending'].includes(get(d)?.status)) throw new Error('Sent reports are locked');
@@ -328,23 +334,28 @@ app.post('/api/days/:date/send',h(async q=>{const d=q.params.date;
     if(!to) throw new Error('Enter a recipient email (To)');
     const bad=[...to.split(','),...(cc?cc.split(','):[])].map(x=>x.trim()).filter(Boolean).find(x=>!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
     if(bad) throw new Error(`Invalid email address: ${bad}`);
+    const senderName=typeof q.body?.senderName==='string'?q.body.senderName.trim():(env.SENDER_NAME||'').trim();
     const row=get(d); if(!row?.report) throw new Error('No report yet');
     const pies=await buildPieCharts(JSON.parse(row.report));
     const attachments=pies.map(c=>({filename:c.filename,content:c.content,cid:c.cid}));
     let pdfNote='';
-    try{ attachments.push({filename:`report-${d}.pdf`,content:await pdf(d,pies)}); }
+    try{ attachments.push({filename:`report-${d}.pdf`,content:await pdf(d,pies,senderName)}); }
     catch(e){ pdfNote=' (sent without PDF: generation error)'; console.error('PDF skipped:',e.message); }
-    const emailHtml=html(d,pies.map(c=>({title:c.title,src:`cid:${c.cid}`})));
+    const emailHtml=html(d,pies.map(c=>({title:c.title,src:`cid:${c.cid}`})),senderName);
     const t=nodemailer.createTransport({host:env.SMTP_HOST,port:+env.SMTP_PORT,secure:+env.SMTP_PORT===465,requireTLS:true,auth:{user:env.SMTP_USER,pass:env.SMTP_PASS}});
     const info=await t.sendMail({from:env.SMTP_USER,to,cc:cc||undefined,subject:`Daily Work Update: ${d}`,html:emailHtml,attachments});
     set(d,'status','sent'); set(d,'log',`${new Date().toISOString()} sent to ${to}${cc?` (cc: ${cc})`:''} — ${info.response}${pdfNote}`);
   }catch(e){set(d,'status','approved'); set(d,'log',`${new Date().toISOString()} failed: ${e.message}`); throw e}
 }));
-app.get('/api/days/:date/pdf',h(async(q,s)=>{s.type('pdf').send(await pdf(q.params.date))}));
+app.get('/api/days/:date/pdf',h(async(q,s)=>{
+  const senderName=typeof q.query.sender==='string'?q.query.sender.trim():(env.SENDER_NAME||'').trim();
+  s.type('pdf').send(await pdf(q.params.date,null,senderName));
+}));
 app.get('/api/days/:date/html',h(async(q,s)=>{
+  const senderName=typeof q.query.sender==='string'?q.query.sender.trim():(env.SENDER_NAME||'').trim();
   const row=get(q.params.date); if(!row?.report) throw new Error('No report yet');
   const pies=await buildPieCharts(JSON.parse(row.report));
-  s.type('html').send(html(q.params.date,pies.map(c=>({title:c.title,src:`data:image/png;base64,${c.content.toString('base64')}`}))));
+  s.type('html').send(html(q.params.date,pies.map(c=>({title:c.title,src:`data:image/png;base64,${c.content.toString('base64')}`})),senderName));
 }));
 app.use(express.static('client/dist'));
 async function schedule(){

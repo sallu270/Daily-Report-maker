@@ -30,7 +30,7 @@ function App(){
   const [pw,setPw]=useState(''),[days,setDays]=useState(null),[date,setDate]=useState(today());
   const [input,setInput]=useState(''),[rep,setRep]=useState(null),[msg,setMsg]=useState('');
   const [msgKind,setMsgKind]=useState(''),[busy,setBusy]=useState(false),[dirty,setDirty]=useState(false);
-  const [dark,setDark]=useState(false),[mailTo,setMailTo]=useState(''),[mailCc,setMailCc]=useState('');
+  const [dark,setDark]=useState(false),[mailTo,setMailTo]=useState(''),[mailCc,setMailCc]=useState(''),[senderName,setSenderName]=useState('');
 
   const apiRoot=async(path,method='GET',body)=>{
     const r=await fetch('/api'+path,{method,headers:{'x-password':pw,'content-type':'application/json'},body:body&&JSON.stringify(body)});
@@ -39,7 +39,7 @@ function App(){
   };
   const api=(path,method='GET',body)=>apiRoot('/days'+path,method,body);
   const load=async()=>setDays(await(await api('')).json());
-  const loadConfig=async()=>{const c=await(await apiRoot('/config')).json();setMailTo(v=>v||c.mailTo||'');setMailCc(v=>v||c.mailCc||'')};
+  const loadConfig=async()=>{const c=await(await apiRoot('/config')).json();setMailTo(v=>v||c.mailTo||'');setMailCc(v=>v||c.mailCc||'');setSenderName(v=>v||c.senderName||'')};
   const run=async(fn,ok)=>{
     setBusy(true);setMsg('Working…');setMsgKind('');
     try{await fn();setMsg(ok);setMsgKind(ok?'ok':'')}
@@ -76,7 +76,7 @@ function App(){
   const edited=rep&&JSON.stringify(rep)!==row?.report;
   const chartData=rep?Object.entries(rep.sections).map(([name,v])=>({name,items:[].concat(v).filter(Boolean).length})).filter(x=>x.items):[];
   const file=async type=>{
-    const url=URL.createObjectURL(await(await api(`/${date}/${type}`)).blob());
+    const url=URL.createObjectURL(await(await api(`/${date}/${type}?sender=${encodeURIComponent(senderName.trim())}`)).blob());
     Object.assign(document.createElement('a'),{href:url,download:`report-${date}.${type}`}).click();
   };
 
@@ -181,12 +181,16 @@ function App(){
                   <label className="muted" style={{display:'block',fontWeight:600,marginBottom:4}}>CC (optional)</label>
                   <input style={{width:'100%'}} type="text" placeholder="team@company.com" value={mailCc} disabled={locked||busy} onChange={e=>setMailCc(e.target.value)}/>
                 </div>
+                <div style={{flex:'1 1 180px'}}>
+                  <label className="muted" style={{display:'block',fontWeight:600,marginBottom:4}}>Sign-off Name (blank = Thank you)</label>
+                  <input style={{width:'100%'}} type="text" placeholder="Your name (optional)" value={senderName} disabled={locked||busy} onChange={e=>setSenderName(e.target.value)}/>
+                </div>
               </div>
 
               <div className="btn-row">
                 {!locked&&<button disabled={busy||!edited} onClick={()=>run(()=>api('/'+date,'PUT',{report:rep}),'Edits saved')}>Save edits</button>}
                 <button className="accent" disabled={busy||edited||row?.status!=='awaiting approval'} onClick={()=>run(()=>api(`/${date}/approve`,'POST'),'Approved')}>Approve</button>
-                <button className="primary" disabled={busy||edited||row?.status!=='approved'||!mailTo.trim()} onClick={()=>confirm(`Email this report to ${mailTo.trim()}${mailCc.trim()?` (CC: ${mailCc.trim()})`:''} now?`)&&run(()=>api(`/${date}/send`,'POST',{to:mailTo.trim(),cc:mailCc.trim()}),'Sent')}>Send email</button>
+                <button className="primary" disabled={busy||edited||row?.status!=='approved'||!mailTo.trim()} onClick={()=>confirm(`Email this report to ${mailTo.trim()}${mailCc.trim()?` (CC: ${mailCc.trim()})`:''} now?`)&&run(()=>api(`/${date}/send`,'POST',{to:mailTo.trim(),cc:mailCc.trim(),senderName:senderName.trim()}),'Sent')}>Send email</button>
                 <button disabled={busy||edited} onClick={()=>run(()=>file('pdf'),'PDF downloaded')}>Download PDF</button>
                 <button disabled={busy||edited} onClick={()=>run(()=>file('html'),'HTML downloaded')}>Download HTML</button>
               </div>
