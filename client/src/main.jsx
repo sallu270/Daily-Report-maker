@@ -30,14 +30,16 @@ function App(){
   const [pw,setPw]=useState(''),[days,setDays]=useState(null),[date,setDate]=useState(today());
   const [input,setInput]=useState(''),[rep,setRep]=useState(null),[msg,setMsg]=useState('');
   const [msgKind,setMsgKind]=useState(''),[busy,setBusy]=useState(false),[dirty,setDirty]=useState(false);
-  const [dark,setDark]=useState(false);
+  const [dark,setDark]=useState(false),[mailTo,setMailTo]=useState(''),[mailCc,setMailCc]=useState('');
 
-  const api=async(path,method='GET',body)=>{
-    const r=await fetch('/api/days'+path,{method,headers:{'x-password':pw,'content-type':'application/json'},body:body&&JSON.stringify(body)});
+  const apiRoot=async(path,method='GET',body)=>{
+    const r=await fetch('/api'+path,{method,headers:{'x-password':pw,'content-type':'application/json'},body:body&&JSON.stringify(body)});
     if(!r.ok) throw new Error((await r.json()).error);
     return r;
   };
+  const api=(path,method='GET',body)=>apiRoot('/days'+path,method,body);
   const load=async()=>setDays(await(await api('')).json());
+  const loadConfig=async()=>{const c=await(await apiRoot('/config')).json();setMailTo(v=>v||c.mailTo||'');setMailCc(v=>v||c.mailCc||'')};
   const run=async(fn,ok)=>{
     setBusy(true);setMsg('Working…');setMsgKind('');
     try{await fn();setMsg(ok);setMsgKind(ok?'ok':'')}
@@ -62,7 +64,7 @@ function App(){
         <div className="brand-mark">DR</div>
         <h1>DailyReport AI</h1>
         <p className="sub">Turn daily work notes into crisp reports, PDFs, and emails.</p>
-        <form className="login-form" onSubmit={e=>{e.preventDefault();run(async()=>{},'')}}>
+        <form className="login-form" onSubmit={e=>{e.preventDefault();run(loadConfig,'')}}>
           <input type="password" placeholder="Enter app password" value={pw} onChange={e=>setPw(e.target.value)} autoFocus/>
           <button type="submit" className="primary" disabled={busy||!pw}>{busy?'Signing in…':'Sign in'}</button>
         </form>
@@ -170,10 +172,21 @@ function App(){
                 ))}
               </div>
 
+              <div className="btn-row" style={{marginTop:14}}>
+                <div style={{flex:'1 1 220px'}}>
+                  <label className="muted" style={{display:'block',fontWeight:600,marginBottom:4}}>To (recipient emails)</label>
+                  <input style={{width:'100%'}} type="text" placeholder="manager@company.com" value={mailTo} disabled={locked||busy} onChange={e=>setMailTo(e.target.value)}/>
+                </div>
+                <div style={{flex:'1 1 200px'}}>
+                  <label className="muted" style={{display:'block',fontWeight:600,marginBottom:4}}>CC (optional)</label>
+                  <input style={{width:'100%'}} type="text" placeholder="team@company.com" value={mailCc} disabled={locked||busy} onChange={e=>setMailCc(e.target.value)}/>
+                </div>
+              </div>
+
               <div className="btn-row">
                 {!locked&&<button disabled={busy||!edited} onClick={()=>run(()=>api('/'+date,'PUT',{report:rep}),'Edits saved')}>Save edits</button>}
                 <button className="accent" disabled={busy||edited||row?.status!=='awaiting approval'} onClick={()=>run(()=>api(`/${date}/approve`,'POST'),'Approved')}>Approve</button>
-                <button className="primary" disabled={busy||edited||row?.status!=='approved'} onClick={()=>confirm('Email this report now?')&&run(()=>api(`/${date}/send`,'POST'),'Sent')}>Send email</button>
+                <button className="primary" disabled={busy||edited||row?.status!=='approved'||!mailTo.trim()} onClick={()=>confirm(`Email this report to ${mailTo.trim()}${mailCc.trim()?` (CC: ${mailCc.trim()})`:''} now?`)&&run(()=>api(`/${date}/send`,'POST',{to:mailTo.trim(),cc:mailCc.trim()}),'Sent')}>Send email</button>
                 <button disabled={busy||edited} onClick={()=>run(()=>file('pdf'),'PDF downloaded')}>Download PDF</button>
                 <button disabled={busy||edited} onClick={()=>run(()=>file('html'),'HTML downloaded')}>Download HTML</button>
               </div>

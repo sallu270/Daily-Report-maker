@@ -256,6 +256,7 @@ const app=express(); app.use(express.json({limit:'100kb'}));
 app.use('/api',(q,s,n)=>q.get('x-password')===env.APP_PASSWORD?n():s.status(401).json({error:'Wrong password'}));
 app.param('date',(q,s,n,d)=>/^\d{4}-\d\d-\d\d$/.test(d)?n():s.status(400).json({error:'Bad date'}));
 const h=f=>async(q,s)=>{try{const out=await f(q,s); if(!s.headersSent) s.json(out??{ok:true})}catch(e){console.error(e.message); s.status(400).json({error:e.message})}};
+app.get('/api/config',h(()=>({mailTo:env.MAIL_TO||'',mailCc:env.MAIL_CC||''})));
 app.get('/api/days',h(()=>db.prepare('SELECT * FROM days ORDER BY date DESC').all()));
 app.put('/api/days/:date',h(q=>{const d=q.params.date;
   if(['sent','sending'].includes(get(d)?.status)) throw new Error('Sent reports are locked');
@@ -273,13 +274,17 @@ app.post('/api/days/:date/approve',h(q=>{if(!db.prepare("UPDATE days SET status=
 app.post('/api/days/:date/send',h(async q=>{const d=q.params.date;
   if(!db.prepare("UPDATE days SET status='sending' WHERE date=? AND status='approved'").run(d).changes) throw new Error('Only an approved, unsent report can be sent');
   try{
-    if(!env.MAIL_TO) throw new Error('Set MAIL_TO in .env');
+    const to=(typeof q.body?.to==='string'?q.body.to.trim():'')||(env.MAIL_TO||'').trim();
+    const cc=typeof q.body?.cc==='string'?q.body.cc.trim():(env.MAIL_CC||'').trim();
+    if(!to) throw new Error('Enter a recipient email (To)');
+    const bad=[...to.split(','),...(cc?cc.split(','):[])].map(x=>x.trim()).filter(Boolean).find(x=>!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
+    if(bad) throw new Error(`Invalid email address: ${bad}`);
     const attachments=[]; let pdfNote='';
     try{ attachments.push({filename:`report-${d}.pdf`,content:await pdf(d)}); }
     catch(e){ pdfNote=' (sent without PDF: browser unavailable)'; console.error('PDF skipped:',e.message); }
     const t=nodemailer.createTransport({host:env.SMTP_HOST,port:+env.SMTP_PORT,secure:+env.SMTP_PORT===465,requireTLS:true,auth:{user:env.SMTP_USER,pass:env.SMTP_PASS}});
-    const info=await t.sendMail({from:env.SMTP_USER,to:env.MAIL_TO,cc:env.MAIL_CC,subject:`Daily Work Update: ${d}`,html:html(d),attachments});
-    set(d,'status','sent'); set(d,'log',`${new Date().toISOString()} ${info.response}${pdfNote}`);
+    const info=await t.sendMail({from:env.SMTP_USER,to,cc:cc||undefined,subject:`Daily Work Update: ${d}`,html:html(d),attachments});
+    set(d,'status','sent'); set(d,'log',`${new Date().toISOString()} sent to ${to}${cc?` (cc: ${cc})`:''} — ${info.response}${pdfNote}`);
   }catch(e){set(d,'status','approved'); set(d,'log',`${new Date().toISOString()} failed: ${e.message}`); throw e}
 }));
 app.get('/api/days/:date/pdf',h(async(q,s)=>{s.type('pdf').send(await pdf(q.params.date))}));
