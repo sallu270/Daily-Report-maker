@@ -76,38 +76,24 @@ function chartDataFromReport(r){
   const types=(r.types&&Object.keys(r.types).length)?Object.entries(r.types).map(([name,count])=>({name,count:Number(count)})):secEntries.map(([name,v])=>({name,count:v.length}));
   return {secEntries,projects,types};
 }
-function barChartHtml(title,items){
+function inlineBarChart(title,items){
+  if(!items.length) return '';
   const max=Math.max(1,...items.map(i=>i.value));
-  const rows=items.map((i,idx)=>{const pct=Math.max(8,Math.round((i.value/max)*100)), c=COLORS[idx%COLORS.length];
-    return `<tr><td style="padding:5px 10px 5px 0;font-size:12px;color:#111;white-space:nowrap;width:190px;text-align:right;font-weight:bold">${esc(i.label)}</td>`+
-      `<td style="padding:5px 0;width:100%"><div style="background:#eef2f6;border-radius:3px;height:18px;width:100%;overflow:hidden">`+
-      `<div style="background:${c};height:18px;width:${pct}%;border-radius:3px"></div></div></td>`+
-      `<td style="padding:5px 0 5px 10px;font-size:12px;font-weight:bold;color:#111;white-space:nowrap">${i.value}</td></tr>`;}).join('');
-  return `<!doctype html><html><body style="margin:0;padding:14px 18px;background:#fff;font-family:'Times New Roman',Times,Georgia,serif;width:640px">`+
+  const rows=items.map((i,idx)=>{const pct=Math.max(6,Math.round((i.value/max)*100)), c=COLORS[idx%COLORS.length];
+    return `<tr>`+
+      `<td style="padding:4px 10px 4px 0;font-size:12px;color:#111;width:190px;text-align:right;font-weight:bold;vertical-align:middle">${esc(i.label)}</td>`+
+      `<td style="padding:4px 0;vertical-align:middle"><table style="width:100%;border-collapse:collapse;background:#eef2f6"><tr>`+
+      `<td style="width:${pct}%;background:${c};height:16px;font-size:1px;line-height:1px">&nbsp;</td>`+
+      `<td style="height:16px;font-size:1px;line-height:1px">&nbsp;</td></tr></table></td>`+
+      `<td style="padding:4px 0 4px 10px;font-size:12px;font-weight:bold;color:#111;width:30px;vertical-align:middle">${i.value}</td></tr>`;}).join('');
+  return `<div style="margin:14px 0;padding:12px 14px;border:1px solid #cbd5e1;background:#ffffff;page-break-inside:avoid">`+
     `<div style="font-size:13px;font-weight:bold;color:#111;margin-bottom:8px;border-bottom:1px solid #cbd5e1;padding-bottom:4px">${esc(title)}</div>`+
-    `<table style="width:100%;border-collapse:collapse">${rows}</table></body></html>`;
+    `<table style="width:100%;border-collapse:collapse">${rows}</table></div>`;
 }
-async function renderCharts(r,browser){
-  const {projects,types}=chartDataFromReport(r);
-  const out=[];
-  const make=async(cid,title,items)=>{
-    if(!items.length) return;
-    const page=await browser.newPage();
-    try{
-      await page.setViewport({width:680,height:Math.max(110,68+items.length*30),deviceScaleFactor:2});
-      await page.setContent(barChartHtml(title,items),{waitUntil:'domcontentloaded',timeout:60000});
-      const buf=Buffer.from(await page.screenshot({type:'png',fullPage:true}));
-      out.push({cid,filename:`${cid}.png`,content:buf});
-    }finally{await page.close()}
-  };
-  await make('chart-projects','Tasks Completed by Project',projects.map(p=>({label:p.name,value:Number(p.tasks)})));
-  await make('chart-types','Work Breakdown by Category',types.map(t=>({label:t.name,value:Number(t.count)})));
-  return out;
-}
-function html(date,chartImgs=[]){
+function html(date){
   const row=get(date); if(!row?.report) throw new Error('No report yet');
   const r=JSON.parse(row.report);
-  const {secEntries,projects}=chartDataFromReport(r);
+  const {secEntries,projects,types}=chartDataFromReport(r);
   const total=secEntries.reduce((n,[,v])=>n+v.length,0);
   const sectionsHtml=secEntries.map(([k,v])=>
     `<div style="margin:14px 0 6px">`+
@@ -119,9 +105,9 @@ function html(date,chartImgs=[]){
     `<tr><td style="border:1px solid #cbd5e1;padding:6px 10px;font-size:12px;font-weight:bold">${esc(p.name)}</td>`+
     `<td style="border:1px solid #cbd5e1;padding:6px 10px;font-size:12px;text-align:center">${esc(p.tasks)}</td>`+
     `<td style="border:1px solid #cbd5e1;padding:6px 10px;font-size:12px">${esc(p.impact||'General update')}</td></tr>`).join('');
-  const chartsHtml=chartImgs.map(c=>
-    `<div style="margin:12px 0;text-align:center;page-break-inside:avoid">`+
-    `<img src="${c.src}" alt="${esc(c.filename)}" style="max-width:100%;height:auto;border:1px solid #e2e8f0;border-radius:4px"/></div>`).join('');
+  const chartsHtml=
+    inlineBarChart('Tasks Completed by Project',projects.map(p=>({label:p.name,value:Number(p.tasks)})))+
+    inlineBarChart('Work Breakdown by Category',types.map(t=>({label:t.name,value:Number(t.count)})));
   return `<!doctype html><html><head><meta charset="utf-8"><title>Daily Report ${esc(date)}</title></head>`+
     `<body style="margin:0;padding:24px;background:#ffffff;color:#111111;font-family:'Times New Roman',Times,Georgia,serif;font-size:13px;line-height:1.55">`+
     `<div style="max-width:720px;margin:0 auto">`+
@@ -144,27 +130,15 @@ function html(date,chartImgs=[]){
     (env.SENDER_NAME?`<p style="margin:2px 0 0;font-size:13px;font-weight:bold">${esc(env.SENDER_NAME)}</p>`:'')+
     `</div></body></html>`;
 }
-async function launchBrowser(){
+async function pdf(date){
   const {default:p}=await import('puppeteer');
-  return p.launch({timeout:120000,args:['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu']});
-}
-async function buildBundle(date,existingBrowser){
-  const row=get(date); if(!row?.report) throw new Error('No report yet');
-  const r=JSON.parse(row.report);
-  const b=existingBrowser||await launchBrowser();
+  const b=await p.launch({timeout:120000,args:['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu']});
   try{
-    const charts=await renderCharts(r,b);
-    const dataImgs=charts.map(c=>({filename:c.filename,src:`data:image/png;base64,${c.content.toString('base64')}`}));
     const page=await b.newPage();
-    let pdfBuf;
-    try{
-      await page.setContent(html(date,dataImgs),{waitUntil:'load',timeout:120000});
-      pdfBuf=Buffer.from(await page.pdf({format:'A4',printBackground:true,timeout:120000,margin:{top:'14mm',bottom:'16mm',left:'12mm',right:'12mm'},displayHeaderFooter:true,headerTemplate:'<span></span>',footerTemplate:'<div style="font-size:8px;font-family:\'Times New Roman\',serif;color:#555;width:100%;text-align:center">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>'}));
-    }finally{await page.close()}
-    return {pdf:pdfBuf,charts,emailHtml:html(date,charts.map(c=>({filename:c.filename,src:`cid:${c.cid}`})))};
-  }finally{if(!existingBrowser) await b.close()}
+    await page.setContent(html(date),{waitUntil:'domcontentloaded',timeout:120000});
+    return Buffer.from(await page.pdf({format:'A4',printBackground:true,timeout:120000,margin:{top:'14mm',bottom:'16mm',left:'12mm',right:'12mm'},displayHeaderFooter:true,headerTemplate:'<span></span>',footerTemplate:'<div style="font-size:8px;font-family:\'Times New Roman\',serif;color:#555;width:100%;text-align:center">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>'}));
+  }finally{await b.close()}
 }
-async function pdf(date){ return (await buildBundle(date)).pdf; }
 const app=express(); app.use(express.json({limit:'100kb'}));
 app.use('/api',(q,s,n)=>q.get('x-password')===env.APP_PASSWORD?n():s.status(401).json({error:'Wrong password'}));
 app.param('date',(q,s,n,d)=>/^\d{4}-\d\d-\d\d$/.test(d)?n():s.status(400).json({error:'Bad date'}));
@@ -187,21 +161,16 @@ app.post('/api/days/:date/send',h(async q=>{const d=q.params.date;
   if(!db.prepare("UPDATE days SET status='sending' WHERE date=? AND status='approved'").run(d).changes) throw new Error('Only an approved, unsent report can be sent');
   try{
     if(!env.MAIL_TO) throw new Error('Set MAIL_TO in .env');
-    const bundle=await buildBundle(d);
+    const attachments=[]; let pdfNote='';
+    try{ attachments.push({filename:`report-${d}.pdf`,content:await pdf(d)}); }
+    catch(e){ pdfNote=' (sent without PDF: browser unavailable)'; console.error('PDF skipped:',e.message); }
     const t=nodemailer.createTransport({host:env.SMTP_HOST,port:+env.SMTP_PORT,secure:+env.SMTP_PORT===465,requireTLS:true,auth:{user:env.SMTP_USER,pass:env.SMTP_PASS}});
-    const info=await t.sendMail({from:env.SMTP_USER,to:env.MAIL_TO,cc:env.MAIL_CC,subject:`Daily Work Update: ${d}`,html:bundle.emailHtml,attachments:[...bundle.charts.map(c=>({filename:c.filename,content:c.content,cid:c.cid})),{filename:`report-${d}.pdf`,content:bundle.pdf}]});
-    set(d,'status','sent'); set(d,'log',`${new Date().toISOString()} ${info.response}`);
+    const info=await t.sendMail({from:env.SMTP_USER,to:env.MAIL_TO,cc:env.MAIL_CC,subject:`Daily Work Update: ${d}`,html:html(d),attachments});
+    set(d,'status','sent'); set(d,'log',`${new Date().toISOString()} ${info.response}${pdfNote}`);
   }catch(e){set(d,'status','approved'); set(d,'log',`${new Date().toISOString()} failed: ${e.message}`); throw e}
 }));
 app.get('/api/days/:date/pdf',h(async(q,s)=>{s.type('pdf').send(await pdf(q.params.date))}));
-app.get('/api/days/:date/html',h(async(q,s)=>{
-  const row=get(q.params.date); if(!row?.report) throw new Error('No report yet');
-  const b=await launchBrowser();
-  try{
-    const charts=await renderCharts(JSON.parse(row.report),b);
-    s.type('html').send(html(q.params.date,charts.map(c=>({filename:c.filename,src:`data:image/png;base64,${c.content.toString('base64')}`}))));
-  }finally{await b.close()}
-}));
+app.get('/api/days/:date/html',h((q,s)=>{s.type('html').send(html(q.params.date))}));
 app.use(express.static('client/dist'));
 async function schedule(){
   const now=new Date().toLocaleString('sv-SE',{timeZone:'Asia/Kolkata'}), today=now.slice(0,10), due=now.slice(11,16)>=(env.REPORT_TIME||'20:00');
